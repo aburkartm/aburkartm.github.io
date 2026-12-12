@@ -1,0 +1,7 @@
+#!/bin/sh
+# .githooks/post-commit: imprime `commit <hash> <asunto>` por stderr despues de cada commit,
+# para que el hash quede a la vista aunque la salida del commit se recorte.
+# Nunca falla ni bloquea: un post-commit no puede deshacer el commit, y si `git log` falla igual
+# sale con 0. No cambia el codigo de retorno de `git commit`.
+git log -1 --format='commit %h %s' >&2
+exit 0
