@@ -2,49 +2,46 @@
 # .githooks/pre-commit — chequeo de sintaxis antes de cada commit, en ambos equipos.
 # Ejecucion SINCRONA y BLOQUEANTE — git espera este exit code antes de crear el commit.
 
-STAGED_PY=$(git diff --cached --name-only --diff-filter=ACM | grep '\.py$')
-STAGED_JS=$(git diff --cached --name-only --diff-filter=ACM | grep -E '\.(js|mjs|cjs)$')
-STAGED_PS1=$(git diff --cached --name-only --diff-filter=ACM | grep -E '\.ps1$')
+# Si una señal corta este hook, Git for Windows da su salida por buena y sigue sin revisar nada (ensayado el
+# 2026-12-17 con TERM, INT y HUP). Con el trap sale con 1. Contra un KILL no hay trap posible.
+trap 'echo "pre-commit: una señal cortó el hook; commit ABORTADO." >&2; exit 1' HUP INT TERM
+
+# Sin esto git escapa las rutas con letras no ASCII ("dise\303\261ar-...") y ningún filtro de abajo calza.
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.quotepath GIT_CONFIG_VALUE_0=false
+
+# ACMR: un archivo renombrado y modificado en el mismo commit también se revisa.
+STAGED_CODIGO=$(git diff --cached --name-only --diff-filter=ACMR | grep -E '\.(py|js|mjs|cjs|ps1)$')
 
 FAILED=0
 
-if [ -n "$STAGED_PY" ]; then
-    for f in $STAGED_PY; do
-        python -W error::SyntaxWarning -m py_compile "$f"  # una barra invalida en un docstring tambien bloquea (2026-11-05)
+if [ -n "$STAGED_CODIGO" ]; then
+    COPIA=$(mktemp -d "$(git rev-parse --git-dir)/pre-commit-XXXXXX")
+    while IFS= read -r f; do
+        # Se revisa lo staged: el archivo del disco si es igual; si difiere (staging parcial), una copia del índice.
+        g="$f"
+        git --literal-pathspecs diff --quiet -- "$f" || { g="$COPIA/staged.${f##*.}"; git show ":$f" > "$g"; }
+        case "$f" in
+            *.py) python -W error::SyntaxWarning -m py_compile "$g" </dev/null ;;  # una barra invalida en un docstring tambien bloquea (2026-11-05)
+            *.ps1) ARCHIVO_PS1="$g" powershell -NoProfile -NonInteractive -Command "
+                \$tokens = \$null; \$parseErrors = \$null
+                [System.Management.Automation.Language.Parser]::ParseFile(\$env:ARCHIVO_PS1, [ref]\$tokens, [ref]\$parseErrors) | Out-Null
+                if (\$parseErrors.Count -gt 0) { exit 1 } else { exit 0 }
+            " </dev/null ;;
+            *) node --check "$g" </dev/null ;;
+        esac
         if [ $? -ne 0 ]; then
             echo "pre-commit: error de sintaxis en $f" >&2
             FAILED=1
         fi
-    done
-fi
-
-if [ -n "$STAGED_JS" ]; then
-    for f in $STAGED_JS; do
-        node --check "$f"
-        if [ $? -ne 0 ]; then
-            echo "pre-commit: error de sintaxis en $f" >&2
-            FAILED=1
-        fi
-    done
-fi
-
-if [ -n "$STAGED_PS1" ]; then
-    for f in $STAGED_PS1; do
-        powershell -NoProfile -NonInteractive -Command "
-            \$tokens = \$null; \$parseErrors = \$null
-            [System.Management.Automation.Language.Parser]::ParseFile('$f', [ref]\$tokens, [ref]\$parseErrors) | Out-Null
-            if (\$parseErrors.Count -gt 0) { exit 1 } else { exit 0 }
-        "
-        if [ $? -ne 0 ]; then
-            echo "pre-commit: error de sintaxis en $f" >&2
-            FAILED=1
-        fi
-    done
+    done <<EOF
+$STAGED_CODIGO
+EOF
+    rm -r "$COPIA"
 fi
 
 if [ "$FAILED" -ne 0 ]; then
     echo "" >&2
-    echo "pre-commit: commit ABORTADO por errores de sintaxis arriba." >&2
+    echo "pre-commit: commit ABORTADO por los errores de arriba." >&2
     exit 1
 fi
 

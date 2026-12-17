@@ -18,6 +18,10 @@
 # Sin stdin (invocado a mano o por un test): historial completo, como antes.
 # Cualquier error de gitleaks bloquea el push: falla cerrado.
 
+# Si una señal corta este hook, Git for Windows da su salida por buena y sigue sin revisar nada (ensayado el
+# 2026-12-17 con TERM, INT y HUP). Con el trap sale con 1. Contra un KILL no hay trap posible.
+trap 'echo "pre-push: una señal cortó el hook; push ABORTADO." >&2; exit 1' HUP INT TERM
+
 RAIZ="$(git rev-parse --show-toplevel)"
 GITLEAKS_BIN="$RAIZ/.githooks/bin/gitleaks.exe"
 

@@ -3,5 +3,12 @@
 # para que el hash quede a la vista aunque la salida del commit se recorte.
 # Nunca falla ni bloquea: un post-commit no puede deshacer el commit, y si `git log` falla igual
 # sale con 0. No cambia el codigo de retorno de `git commit`.
-git log -1 --format='commit %h %s' >&2
+# Si el pre-commit dejó avisos en .git/pre-commit-avisos, sus nombres van en la misma línea.
+A="$(git rev-parse --git-dir)/pre-commit-avisos"
+if [ -s "$A" ]; then
+    echo "$(git log -1 --format='commit %h %s') | avisó el pre-commit:$(cat "$A")" >&2
+    rm -f "$A"
+else
+    git log -1 --format='commit %h %s' >&2
+fi
 exit 0
