@@ -1,0 +1,2 @@
+# Credenciales locales: nunca se versionan
+.env

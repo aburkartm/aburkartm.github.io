@@ -1,70 +1,104 @@
 #!/bin/sh
-# .githooks/pre-push — escaneo de secretos antes de cada push, en ambos equipos.
-# Ejecutado por git de forma SINCRONA y BLOQUEANTE — no hay run_in_background,
-# no puede haberlo: git no soporta hooks asincronos, por diseño.
+# .githooks/pre-push — busca credenciales en lo que sube cada push, y bloquea.
+# ARCHIVO IDENTICO en todos los repos que lo llevan, junto con .githooks/gitleaks.toml (las reglas) y bin/gitleaks.exe.
+# Uno de ellos es publico: aca no se nombra nada privado.
 #
-# Escanea SOLO los commits que este push sube (desde el 2026-10-27). Antes
-# escaneaba el historial entero en cada push (oficina-md: 2.800 commits, 17 s):
-# lo ya subido se escaneo cuando se subio, repetirlo no protege nada mas. Y la
-# demora no era inocua: git abre la conexion con GitHub ANTES de correr este hook
-# y la deja esperando; con el hook rozando el minuto, GitHub la cortaba y el push
-# fallaba con "send-pack: unexpected disconnect while reading sideband packet".
+# Escanea SOLO los commits que este push sube: lo ya subido se escaneo cuando se subio. git abre la conexion con GitHub
+# ANTES de correr este hook y la deja esperando; con un historial largo, GitHub la cortaba y el push fallaba con
+# "send-pack: unexpected disconnect while reading sideband packet" (2026-10-27).
 #
 # git entrega por stdin una linea por ref: <ref local> <sha local> <ref remota> <sha remoto>.
 #   sha local en ceros            -> se borra una rama: nada que escanear.
 #   sha remoto presente aca       -> se escanea <remoto>..<local>.
 #   rama nueva, o sha remoto que
 #   este equipo no tiene          -> <local> menos lo que ya esta en las ramas de ese remoto.
-# Sin stdin (invocado a mano o por un test): historial completo, como antes.
-# Cualquier error de gitleaks bloquea el push: falla cerrado.
+#   ninguna linea                 -> no sube nada (todo al dia, o el remoto lo va a rechazar por atrasado): sale con 0.
+# Invocado a mano, sin argumentos: historial completo.
+#
+# Cualquier error bloquea. gitleaks 8.30.1 sale con 0 y dice "no leaks found" cuando su `git log` falla: por eso se busca
+# " ERR " en su salida, y un hallazgo sale con 3 para no confundirlo con un error (1).
+# No ve: un archivo binario o UTF-16, lo que va dentro de un .xlsx o un .zip, una contrasena corta, el nombre de una rama,
+# ni un push con --no-verify.
 
 # Si una señal corta este hook, Git for Windows da su salida por buena y sigue sin revisar nada (ensayado el
 # 2026-12-17 con TERM, INT y HUP). Con el trap sale con 1. Contra un KILL no hay trap posible.
 trap 'echo "pre-push: una señal cortó el hook; push ABORTADO." >&2; exit 1' HUP INT TERM
 
+{ # sh lee el archivo por tramos: entre llaves lo lee entero antes de empezar, aunque otra sesion lo guarde mientras corre
 RAIZ="$(git rev-parse --show-toplevel)"
 GITLEAKS_BIN="$RAIZ/.githooks/bin/gitleaks.exe"
+REGLAS="$RAIZ/.githooks/gitleaks.toml"
 
 if [ ! -x "$GITLEAKS_BIN" ]; then
     echo "pre-push: gitleaks no encontrado en $GITLEAKS_BIN — push bloqueado por seguridad." >&2
     exit 1
 fi
 
-escanear() {  # escanear [opciones de git log]; vacio = historial completo
-    if [ -n "$1" ]; then
-        "$GITLEAKS_BIN" git --redact --exit-code 1 --log-opts="$1" "$RAIZ" </dev/null
-    else
-        "$GITLEAKS_BIN" git --redact --exit-code 1 "$RAIZ" </dev/null
+HALLAZGO=0
+FALLA=0
+DONDE=""
+
+revisar() {  # revisar <git|stdin> [opciones] -> 0 limpio, 3 hallazgo, 1 error. Con -v, el detalle trae texto vecino al
+             # secreto que --redact no tapa: se imprimen solo la regla, el archivo, la linea, el commit y la huella.
+    SALIDA=$("$GITLEAKS_BIN" "$@" -c "$REGLAS" --redact --no-banner --no-color -v --exit-code 3 2>&1)
+    RC=$?
+    printf '%s\n' "$SALIDA" | grep -E '^(RuleID|File|Line|Commit|Fingerprint):| (ERR|FTL|WRN) |commits scanned' >&2
+    if [ "$RC" -eq 3 ]; then
+        HALLAZGO=1
+        [ -n "$DONDE" ] || DONDE=$(printf '%s\n' "$SALIDA" | awk '/^RuleID:/ && !r {r=$2} /^File:/ && !f {sub(/^File: */, ""); f=$0} /^Line:/ && !l {l=$2} END {print r (f == "" ? " en un mensaje o un nombre de archivo" : " en " f ":" l)}')
+        return 3
     fi
+    case "$RC$SALIDA" in 0*" ERR "*) ;; 0*) return 0 ;; esac
+    FALLA=1
+    return 1
 }
 
-# Un sha "en ceros" (rama nueva o borrada) se reconoce por patron y no con el
-# literal de 40 ceros: el pre-commit de los repos con datos personales bloquea
-# cualquier corrida de 13+ digitos.
+escanear() {  # escanear <rango> [sha local]
+    # --remerge-diff: lo que un merge agrega al resolverse, que `git log -p` calla.
+    revisar git --log-opts="--no-color --no-ext-diff --no-textconv --remerge-diff $1" "$RAIZ" </dev/null
+    # Los mensajes (commit y tag) y los nombres de archivo tambien suben, y gitleaks no los mira.
+    TEXTOS=$(git log --no-color --name-only --format='%H%n%B' $1 && { [ -z "$2" ] || git cat-file tag "$2" 2>/dev/null || :; }) || FALLA=1
+    revisar stdin <<FIN
+$TEXTOS
+FIN
+}
+
+# Un sha "en ceros" (rama nueva o borrada) se reconoce por patron y no con el literal de 40 ceros: hay pre-commit que
+# bloquean cualquier corrida de 13+ digitos.
 no_es_cero() { case "$1" in *[!0]*) return 0 ;; esac; return 1; }
-LEIDAS=0
-GITLEAKS_EXIT=0
-while read -r REF_LOCAL SHA_LOCAL REF_REMOTA SHA_REMOTO; do
-    [ -n "$SHA_LOCAL" ] || continue
-    LEIDAS=$((LEIDAS + 1))
-    no_es_cero "$SHA_LOCAL" || continue
-    if no_es_cero "$SHA_REMOTO" && git cat-file -e "$SHA_REMOTO^{commit}" 2>/dev/null; then
-        RANGO="$SHA_REMOTO..$SHA_LOCAL"
-    else
-        RANGO="$SHA_LOCAL --not --remotes=${1:-origin}"
-    fi
-    escanear "$RANGO" || GITLEAKS_EXIT=1
-done
-if [ "$LEIDAS" -eq 0 ]; then
-    escanear ""
-    GITLEAKS_EXIT=$?
+
+# Un push por URL trae la URL en $1 y no hay ramas de ese remoto que descontar: se escanea todo lo que alcanza el commit.
+YA_SUBIDO=""
+if [ -n "$1" ] && git remote | grep -qxF -- "$1"; then YA_SUBIDO=" --not --remotes=$1"; fi
+
+if [ $# -eq 0 ]; then
+    escanear "--all"
+else
+    while read -r REF_LOCAL SHA_LOCAL REF_REMOTA SHA_REMOTO; do
+        [ -n "$SHA_LOCAL" ] || continue
+        no_es_cero "$SHA_LOCAL" || continue
+        if no_es_cero "$SHA_REMOTO" && git cat-file -e "$SHA_REMOTO^{commit}" 2>/dev/null; then
+            escanear "$SHA_REMOTO..$SHA_LOCAL" "$SHA_LOCAL"
+        else
+            escanear "$SHA_LOCAL$YA_SUBIDO" "$SHA_LOCAL"
+        fi
+    done
 fi
 
-if [ "$GITLEAKS_EXIT" -ne 0 ]; then
+# El motivo va en la ultima linea del hook: git agrega despues una sola, y casi todos los push se leen con `| tail -2`.
+if [ "$HALLAZGO" -ne 0 ]; then
     echo "" >&2
-    echo "pre-push: gitleaks encontro posibles secretos. Push ABORTADO." >&2
-    echo "El commit local sigue existiendo — revisa el detalle arriba antes de reintentar." >&2
-    exit 1
+    echo "  Si es falso (tambien una clave inventada en un test): su Fingerprint a .gitleaksignore, con el motivo, o armar el" >&2
+    echo "  valor por partes. Sin File, esta en el mensaje del commit o en un nombre de archivo: se cambia ahi." >&2
+    echo "  Si es real y esta en el ultimo commit: sacarlo y git commit --amend --only -- <archivo>. Rotar la clave lo decide el dueño." >&2
+    echo "  Si es real y hay commits encima: borrarlo en un commit nuevo NO destraba. En un worktree nuevo desde la rama remota," >&2
+    echo "  git cherry-pick -n <commit>, sacar la clave, git commit -C <commit>, cherry-pick de los demas y push desde ahi." >&2
+    echo "pre-push: gitleaks encontro posibles secretos ($DONDE). Push ABORTADO: no subio nada y el commit local sigue existiendo." >&2
+elif [ "$FALLA" -ne 0 ]; then
+    echo "" >&2
+    echo "pre-push: gitleaks o git fallaron (ERR o FTL arriba) y no se pudo revisar. Push ABORTADO: no es un hallazgo." >&2
 fi
+[ "$HALLAZGO$FALLA" = 00 ] || exit 1
 
 exit 0
+}

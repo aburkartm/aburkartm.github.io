@@ -1,14 +1,14 @@
 #!/bin/sh
 # .claude/hooks/session-start-sync.sh
-# ARCHIVO IDENTICO EN LOS 15 REPOS PROPIOS DE C:\Dev que lo registran en
-# SessionStart. Al corregir algo aca, copiarlo a los otros 14: el eje 10 de
-# salud-sistema (claude-skills/salud-sistema/gemelos.txt) avisa si divergen.
-# Test: claude-skills/.claude/hooks/tests/test_session_start_sync.py.
+# ARCHIVO IDENTICO en todos los repos que lo registran en SessionStart: al
+# corregir algo aca, copiarlo a los demas (el censo semanal avisa si divergen).
+# Uno de ellos es publico: aca no se nombra nada privado.
 #
 # SessionStart: 1) git pull solo de avance rapido, 2) core.hooksPath,
-# 3) re-escaneo de skills si el pull trajo algo. Nunca bloquea: sale siempre 0,
-# y todo aviso va en un unico JSON (systemMessage + additionalContext), porque
-# lo que un hook con salida 0 escribe a stderr no lo ve nadie (hooks.md).
+# 3) commits viejos sin subir, 4) re-escaneo de skills si el pull trajo algo.
+# Nunca bloquea: sale siempre 0, y todo aviso va en un unico JSON (systemMessage +
+# additionalContext), porque lo que un hook con salida 0 escribe a stderr no lo
+# ve nadie (hooks.md).
 #
 # 1) --ff-only: con historias divergentes un pull normal deja un merge a medias
 #    (MERGE_HEAD) en el arbol que comparten las sesiones abiertas, y el
@@ -20,7 +20,10 @@
 #    pull haya fallado: un clon nuevo sin red igual queda con sus hooks de git.
 #    El orden importa: si se configurara antes de que el pull traiga .githooks/
 #    al disco, git apuntaria a una carpeta vacia y no ejecutaria nada.
-# 3) El descubrimiento de skills corre antes de que terminen los hooks
+# 3) Un push que el pre-push freno al cerrar una sesion solo queda escrito en la
+#    stderr de un hook, que nadie ve (auditoria del pre-push, 2026-12-22). Los de
+#    menos de 15 minutos callan: pueden ser de otra sesion que esta trabajando.
+# 4) El descubrimiento de skills corre antes de que terminen los hooks
 #    SessionStart; reloadSkills:true fuerza el re-escaneo, asi lo que trajo el
 #    pull queda usable en esta sesion. Solo si el pull movio HEAD.
 # Todo el cuerpo va en main() y la ultima linea es `main "$@"; exit`: bash lee un
@@ -76,6 +79,16 @@ $PULL_OUTPUT"
         MSG="${MSG:+$MSG
 
 }AVISO: core.hooksPath de $REPO apunta a '$LOCAL_HOOKS' y no a .githooks, asi que no corren los hooks de git del repo (pre-commit, gitleaks). Si no es a proposito: 'git config core.hooksPath .githooks'."
+    fi
+
+    SIN_SUBIR=$(git log --format='%ct %h %s' '@{u}..HEAD' 2>/dev/null | awk -v corte="$(($(date +%s) - 900))" '
+        $1 < corte { n++; if (n <= 3) { sub(/^[0-9]+ /, ""); lista = lista "\n  " $0 } }
+        END { if (n) print n " commit(s) de hace mas de 15 minutos sin subir a GitHub:" lista (n > 3 ? "\n  ..." : "") }')
+    if [ -n "$SIN_SUBIR" ]; then
+        MSG="${MSG:+$MSG
+
+}AVISO: $REPO tiene $SIN_SUBIR
+Puede ser un push que el pre-push freno (posible credencial) o que fallo por red. Correr 'git push' y leer su salida completa. Si el repo es publico, el push lo aprueba antes su dueño."
     fi
 
     HEAD_AFTER=$(git rev-parse HEAD 2>/dev/null)

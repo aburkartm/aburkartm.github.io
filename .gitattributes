@@ -7,6 +7,6 @@
 
 # El binario de gitleaks vive bajo .githooks/ y la regla de arriba lo alcanza
 # por el patron .githooks/**, marcandolo "text" y normalizando CRLF->LF dentro
-# de sus bytes (claude-workflows: git hash-object con y sin filtro daban hashes
+# de sus bytes (medido en otro repo: git hash-object con y sin filtro daban hashes
 # distintos). Excepcion explicita, va DESPUES de la regla de arriba para ganar.
 .githooks/bin/*.exe -text
