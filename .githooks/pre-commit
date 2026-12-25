@@ -2,10 +2,11 @@
 # .githooks/pre-commit — chequeo previo a cada commit. Mira lo que se commitea, no el disco, y git espera su salida.
 #
 #   Sintaxis  -> BLOQUEA  .py, .js, .mjs, .cjs y .ps1
-#   Forma     -> BLOQUEA  archivo en 0 bytes; marca de conflicto; .json, .yaml, .sh y hooks de Git que no se pueden leer;
+#   Forma     -> BLOQUEA  archivo en 0 bytes; marca de conflicto; .json, .yaml, .sh, .cs, .lsp y hooks de Git que no se pueden leer;
 #                         caracter de control o texto que no es UTF-8
-# Un chequeo que no puede correr lo dice, y su nombre queda en .git/pre-commit-avisos, que el post-commit pega a su línea final.
-# No mira: .ts, .tsx, .cs, .html, si el código hace lo que debe, ni el mensaje del commit. Las credenciales las busca el pre-push.
+# Un chequeo que no puede correr lo dice, y su nombre queda en .git/pre-commit-avisos, que el post-commit pega a su línea final
+# (salvo el lector de .cs y .lsp: si falta, solo se dice arriba).
+# No mira: .ts, .tsx, .html, si el código hace lo que debe, ni el mensaje del commit. Las credenciales las busca el pre-push.
 # ARCHIVO IDÉNTICO en varios repos: al corregir algo acá se copia a los demás, y la prueba común de los hooks los compara.
 
 {   # Entre llaves, sh lee el hook entero antes de empezar: sin ellas, guardarlo mientras corre le cambia las líneas a mitad.
